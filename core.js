@@ -368,7 +368,6 @@
       if ([...tripletRanks.values()].some(set => set.size === 3)) add('三色同刻', 2);
     }
 
-    if (all.every((n, id) => !n || (!isHonor(id) && !isTerminal(id)))) add('斷么九', 1);
     const suitSet = new Set(all.flatMap((n, id) => n && id < 27 ? [suitOf(id)] : []));
     const hasHonor = all.some((n, id) => n && isHonor(id));
     const hasTerminal = all.some((n, id) => n && isTerminal(id));
@@ -377,8 +376,6 @@
       if (hasHonor) add('混一色', closed ? 3 : 2);
       else add('清一色', closed ? 6 : 5);
     }
-    const unique = yaku.filter(item => item.name === '断幺九');
-    if (unique.length > 1) yaku.splice(yaku.findIndex(item => item.name === '断幺九'), 1);
     return yaku;
   }
 
@@ -400,7 +397,8 @@
       const terminal = isYaochu(id);
       const isKan = group.type === 'kan';
       let open = group.open;
-      if (!context.tsumo && !group.fixed && options.waitType === 'shanpon' && !open) open = true;
+      // Only the triplet completed by ron counts as open.
+      if (!context.tsumo && !group.fixed && options.waitType === 'shanpon' && id === options.winningTile) open = true;
       let value = open ? 2 : 4;
       if (terminal) value *= 2;
       if (isKan) value *= 4;
@@ -532,7 +530,7 @@
           const preWinCounts = options.preWinCounts || (() => { const before = counts.slice(); before[winTile]--; return before; })();
           const waitTypes = inferredWaitTypes(preWinCounts, winTile, decomposition, options.sanma);
           for (const waitType of waitTypes) {
-            const scoringOptions = { ...options, waitType };
+            const scoringOptions = { ...options, waitType, winningTile: winTile };
             if (options.winningTileVariant !== 'red') {
               const scored = scoreDecomposition(counts, melds, decomposition, scoringOptions, context);
               candidates.push({ ...scored, decomposition, winningTile: winTile, winningRed: false, waitType });
@@ -854,7 +852,7 @@
       for (let id = 0; id < 34; id++) {
         if (!counts[id]) continue;
         const after = current.slice(); after[id]--;
-        const available = physical.slice(); available[id]--;
+        const available = physical.slice(); // The discard is still visible.
         states.push({ after, available, discard: id, presentIds: after.flatMap((count, tileId) => count ? [tileId] : []) });
       }
     } else states.push({ after: current, available: physical, discard: null, presentIds: current.flatMap((count, id) => count ? [id] : []) });
@@ -1222,7 +1220,7 @@
       for (let id = 0; id < 34; id++) {
         if (!counts[id]) continue;
         const after = current.slice(); after[id]--;
-        const available = physical.slice(); available[id]--;
+        const available = physical.slice(); // The discard is still visible.
         states.push({ after, available, discard: id, presentIds: after.flatMap((count, tileId) => count ? [tileId] : []) });
       }
     } else states.push({ after: current, available: physical, discard: null, presentIds: current.flatMap((count, id) => count ? [id] : []) });
@@ -1495,7 +1493,7 @@
         if (!counts[id]) continue;
         const after = structural.slice();
         after[id]--;
-        const available = physical.slice(); available[id]--;
+        const available = physical.slice(); // The discard is still visible.
         states.push({ after, available, discard: id });
       }
     } else {
@@ -1772,7 +1770,7 @@
     }
     return [...names];
   }
-  function yakumanOpportunityRows(entries, melds) {
+  function yakumanOpportunityRows(entries, melds, options) {
     const fixed = fixedCounts(melds, false);
     const grouped = new Map();
     for (const entry of entries) {
@@ -1782,7 +1780,7 @@
         const route = names.join('、');
         const key = JSON.stringify([route, entry.discardId]);
         if (!grouped.has(key)) grouped.set(key, { route, discards: entry.discardId === null ? [] : [entry.discardId], draws: [] });
-        const remaining = Math.max(0, 4 - entry.counts[wait.id] - fixed[wait.id] - (entry.indicators[wait.id] || 0));
+        const remaining = Math.max(0, 4 - entry.counts[wait.id] - fixed[wait.id] - (entry.indicators[wait.id] || 0) - kitaPhysicalCount(wait.id, options.sanma, options.kita));
         if (remaining) grouped.get(key).draws.push({ id: wait.id, remaining });
       }
     }
@@ -1926,7 +1924,7 @@
         ...(currentWaits.length ? [{ discardId: null, waits: currentWaits, counts, indicators: baseOptions.indicatorCounts }] : []),
         ...currentDiscardWaits
       ];
-      const directRows = yakumanOpportunityRows(directEntries, melds);
+      const directRows = yakumanOpportunityRows(directEntries, melds, baseOptions);
       if (directRows.length) {
         const directRoutes = new Set(directRows.map((row) => row.route));
         combined.improvements = [
@@ -1942,7 +1940,7 @@
         const afterDiscard = copyCounts(counts);
         afterDiscard[id]--;
         const regularShanten = shanten(afterDiscard, melds.length, sanma);
-        const ukeire = regularUkeire(afterDiscard, melds, sanma, regularShanten, indicators, baseOptions.kita)
+        const ukeire = regularUkeire(afterDiscard, melds, sanma, regularShanten, addGroup(indicators, [id]), baseOptions.kita)
           .reduce((sum, draw) => sum + draw.remaining, 0);
         return { id, regularShanten, ukeire };
       });
@@ -1957,16 +1955,17 @@
       for (const item of regularCandidates) {
         const afterDiscard = copyCounts(counts);
         afterDiscard[item.id]--;
-        const metrics = directYakumanRouteShanten(afterDiscard, melds, sanma, baseOptions, routeNames);
+        const afterOptions = { ...baseOptions, indicatorCounts: addGroup(indicators, [item.id]) };
+        const metrics = directYakumanRouteShanten(afterDiscard, melds, sanma, afterOptions, routeNames);
         if (needsSuuankou) {
-          const suuankou = suuankouDistance(afterDiscard, melds, sanma, false, baseOptions);
+          const suuankou = suuankouDistance(afterDiscard, melds, sanma, false, afterOptions);
           for (const route of suuankou && suuankou.routes || []) {
             const previous = metrics.get(route.name);
             if (previous === undefined || route.shanten < previous) metrics.set(route.name, route.shanten);
           }
         }
         if (needsCounted) {
-          const counted = countedYakumanDistance(afterDiscard, melds, sanma, false, baseOptions, 6);
+          const counted = countedYakumanDistance(afterDiscard, melds, sanma, false, afterOptions, 6);
           for (const route of counted && counted.routes || []) {
             const previous = metrics.get(route.name);
             if (previous === undefined || route.shanten < previous) metrics.set(route.name, route.shanten);
@@ -2097,7 +2096,7 @@
       const indicators = baseOptions.indicatorCounts || [];
       const improvementsById = new Map();
       for (let drawId = 0; drawId < 34; drawId++) {
-        if (!allowedTile(drawId, sanma) || counts[drawId] + fixed[drawId] + (indicators[drawId] || 0) >= 4) continue;
+        if (!allowedTile(drawId, sanma) || counts[drawId] + fixed[drawId] + (indicators[drawId] || 0) + kitaPhysicalCount(drawId, sanma, baseOptions.kita) >= 4) continue;
         const drawn = addGroup(counts, [drawId]);
         const discards = [];
         const routeNames = new Set();
@@ -2117,8 +2116,8 @@
         }
         if (discards.length) improvementsById.set(drawId, {
           id: drawId,
-          remaining: 4 - counts[drawId] - fixed[drawId] - (indicators[drawId] || 0),
-          draws: [{ id: drawId, remaining: 4 - counts[drawId] - fixed[drawId] - (indicators[drawId] || 0) }],
+          remaining: 4 - counts[drawId] - fixed[drawId] - (indicators[drawId] || 0) - kitaPhysicalCount(drawId, sanma, baseOptions.kita),
+          draws: [{ id: drawId, remaining: 4 - counts[drawId] - fixed[drawId] - (indicators[drawId] || 0) - kitaPhysicalCount(drawId, sanma, baseOptions.kita) }],
           discards,
           shanten: oneDrawTankiCandidate ? 1 : combined.shanten,
           route: [...routeNames].join('、') || '累计役满'
@@ -2163,7 +2162,7 @@
       const next = addGroup(counts, [id]);
       const suit = id < 27 && id % 9 === 4 ? Math.floor(id / 9) : -1;
       const redAvailable = suit >= 0 && options.redFiveAvailable && options.redFiveAvailable[suit];
-      const totalRemaining = 4 - counts[id] - fixed[id] - (indicators[id] || 0);
+      const totalRemaining = 4 - counts[id] - fixed[id] - (indicators[id] || 0) - kitaPhysicalCount(id, options.sanma, options.kita);
       const variants = redAvailable
         ? [{ red: false, remaining: totalRemaining - 1, winningTileVariant: 'regular' }, { red: true, remaining: 1, winningTileVariant: 'red' }]
         : [{ red: false, remaining: totalRemaining, winningTileVariant: 'regular' }];
@@ -2204,10 +2203,10 @@
     return waits;
   }
 
-  function validate(tiles, melds, options) {
+  function validate(tiles, melds, options, { partial = false } = {}) {
     const errors = [];
     const effective = tiles.length + melds.length * 3;
-    if (effective !== 13 && effective !== 14) errors.push(`当前有效牌数为 ${effective}，请调整为 13 张或 14 张。`);
+    if (!partial && effective !== 13 && effective !== 14) errors.push(`当前有效牌数为 ${effective}，请调整为 13 张或 14 张。`);
     if (options.sanma && melds.some((meld) => meld.type === 'chi')) errors.push('三人麻将不允许吃。');
     if ((options.kita || 0) < 0 || (options.kita || 0) > 4) errors.push('拔北数量不能超过四张。');
     const physical = countsFromTiles(tiles);
@@ -2241,4 +2240,4 @@
     analyzeYakumanWaits, findWaits, doraHan, validate, addGroup, fixedCounts,
     scoreDecomposition, formatScore, isKokushi, YAKUMAN_NAMES
   };
-})(typeof window === 'undefined' ? self : window);
+})(globalThis);
